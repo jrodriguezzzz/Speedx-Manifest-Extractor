@@ -1,0 +1,152 @@
+import pandas as pd
+import re
+import os
+from openpyxl import load_workbook
+from openpyxl.styles import PatternFill, Border, Side
+import tkinter as tk
+from tkinter import filedialog
+
+GEORGIA_CITIES = {
+    "winder", "hoschton", "dacula", "lawrenceville", "auburn",
+    "jefferson", "buford", "bethlehem", "flowery branch", "braselton"
+}
+
+def parse_address(addr):
+    if pd.isna(addr):
+        return "", "", "", ""  # house, street, city, note
+
+    addr = str(addr).strip()
+    parts = [p.strip() for p in addr.split(',') if p.strip()]
+
+    house_number = ""
+    street_name = ""
+    city = ""
+    note = ""
+
+    if len(parts) >= 4:  # CSV-style format
+        if parts[0].upper() in ("HOME:", "WORK:"):
+            street_part = parts[1]
+            remaining_parts = parts[2:]
+        else:
+            street_part = parts[0]
+            remaining_parts = parts[1:]
+
+        match = re.match(r'(\d+)\s+(.*)', street_part)
+        if match:
+            house_number = match.group(1)
+            street_name = match.group(2)
+        else:
+            street_name = street_part
+
+        if len(remaining_parts) >= 4:
+            possible_city = remaining_parts[-4]
+            if possible_city.lower() in GEORGIA_CITIES:
+                city = possible_city
+            else:
+                note += possible_city + " "
+            if len(remaining_parts) > 4:
+                note += ", ".join(remaining_parts[:-4])
+
+    else:  # Fallback normal format
+        match = re.match(r'(\d+)\s+(.*)', parts[0])
+        if match:
+            house_number = match.group(1)
+            street_name = match.group(2)
+        else:
+            street_name = parts[0]
+        if len(parts) > 1 and parts[1].lower() in GEORGIA_CITIES:
+            city = parts[1]
+
+    return house_number, street_name, city, note.strip()
+
+# GUI file picker
+root = tk.Tk()
+root.withdraw()
+
+print("Select the info Excel file (e.g. dms_tmp_route_parcel_info_1752401100267.xlsx):")
+info_file = filedialog.askopenfilename(
+    title="Select info Excel file",
+    filetypes=[("Excel files", "*.xlsx *.xls")]
+)
+
+print("Select the RoadWarrior template Excel file (e.g. Rw.Locationl.Upload.NA.xlsx):")
+template_file = filedialog.askopenfilename(
+    title="Select RoadWarrior template Excel file",
+    filetypes=[("Excel files", "*.xlsx *.xls")]
+)
+
+if not info_file or not template_file:
+    print("File selection cancelled. Exiting.")
+    exit()
+
+print(f"Info file selected: {info_file}")
+print(f"Template file selected: {template_file}")
+
+match = re.search(r'(\d+)(?=\.xlsx$)', os.path.basename(info_file))
+suffix = match.group(1) if match else ''
+output_file = f'RoadWarrior_Filled_{suffix}.xlsx'
+
+info_df = pd.read_excel(info_file)
+wb = load_workbook(template_file)
+ws = wb.active
+
+# Clear old data
+max_row = ws.max_row
+max_col = ws.max_column
+for row in range(2, max_row + 1):
+    for col in range(1, max_col + 1):
+        ws.cell(row=row, column=col).value = None
+
+# Insert new data
+start_row = 2
+for idx, row in info_df.iterrows():
+    address = row.get('Address', '')
+    zip_code = row.get('ZipCode', '')
+    name = row.get('RecipientName', '')
+    phone = row.get('RecipientPhone', '')
+
+    house_number, street_name, city, note = parse_address(address)
+
+    if len(city) == 2:  # avoid putting "GA" as city
+        city = ""
+
+    state = "GA"
+
+    ws.cell(row=start_row + idx, column=1, value=name)
+    ws.cell(row=start_row + idx, column=2, value=house_number)
+    ws.cell(row=start_row + idx, column=3, value=street_name)
+    ws.cell(row=start_row + idx, column=4, value=city)
+    ws.cell(row=start_row + idx, column=5, value=state)
+    ws.cell(row=start_row + idx, column=6, value=zip_code)
+    ws.cell(row=start_row + idx, column=7, value='USA')
+    ws.cell(row=start_row + idx, column=8, value='')  # Color
+    ws.cell(row=start_row + idx, column=9, value=phone)
+    ws.cell(row=start_row + idx, column=10, value=note) # Note
+    ws.cell(row=start_row + idx, column=11, value='') # Lat
+    ws.cell(row=start_row + idx, column=12, value='') # Long
+    ws.cell(row=start_row + idx, column=13, value='') # Visit Time
+
+# White-out formatting
+white_fill = PatternFill(start_color='FFFFFF', end_color='FFFFFF', fill_type='solid')
+white_side = Side(border_style='thin', color='FFFFFF')
+white_border = Border(left=white_side, right=white_side, top=white_side, bottom=white_side)
+
+max_data_row = start_row + len(info_df) - 1
+max_data_col = 13
+max_ws_col = ws.max_column
+max_ws_row = ws.max_row
+
+for col in range(max_data_col + 1, max_ws_col + 1):
+    for row in range(1, max_ws_row + 1):
+        cell = ws.cell(row=row, column=col)
+        cell.fill = white_fill
+        cell.border = white_border
+
+for row in range(max_data_row + 1, max_ws_row + 1):
+    for col in range(1, max_data_col + 1):
+        cell = ws.cell(row=row, column=col)
+        cell.fill = white_fill
+        cell.border = white_border
+
+wb.save(output_file)
+print(f"✅ Data inserted and saved to: {output_file}")
